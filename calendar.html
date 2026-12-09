@@ -483,7 +483,7 @@
     claimKey,
     getVehicleState,
     returnKey
-  } from './fleet-workflow.js';
+  } from './fleet-activity.js';
   import { escapeHtml } from './html-utils.js';
   import { onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js';
   import { ref, get, push, set, remove } from 'https://www.gstatic.com/firebasejs/10.12.5/firebase-database.js';
@@ -833,16 +833,6 @@
     });
   }
 
-  async function logVehicleAction(vehicleName, action, details = {}) {
-    const entryRef = push(ref(db, `vehicleLogs/${vehicleName}`));
-    await set(entryRef, {
-      userEmail: currentUser?.email || null,
-      action,
-      timestamp: Date.now(),
-      ...details
-    });
-  }
-
   async function goToVehicleNfc(event) {
     const vehicle = $('#vehicle-select').val();
     if (!vehicle || !currentUser) return;
@@ -867,13 +857,7 @@
           }
           return;
         }
-        const result = await claimKey(db, vehicle, currentUser.email, 'manualBookingButton');
-        await logVehicleAction(vehicle, 'keyPickedUp', {
-          keyStatus: result.state.keyStatus,
-          keyHeldBy: result.state.keyHeldBy || null,
-          workflowStage: result.state.workflowStage,
-          source: 'manualBookingButton'
-        });
+        await claimKey(db, vehicle, currentUser.email, 'manualBookingButton');
       } else if (keyHeldBy !== loggedInUser) {
         throw new Error(state.keyHeldBy
           ? `The key is already assigned to ${state.keyHeldBy}.`
@@ -887,13 +871,7 @@
           }
           return;
         }
-        const result = await returnKey(db, vehicle, currentUser.email);
-        await logVehicleAction(vehicle, 'keyReturned', {
-          keyStatus: result.state.keyStatus,
-          keyHeldBy: result.state.keyHeldBy || null,
-          workflowStage: result.state.workflowStage,
-          source: 'manualBookingButton'
-        });
+        await returnKey(db, vehicle, currentUser.email, { source: 'manualBookingButton' });
         alert('Vehicle trip complete. The key is recorded at the front desk.');
         window.location.reload();
         return;

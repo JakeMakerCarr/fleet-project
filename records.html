@@ -281,12 +281,14 @@
 
   <script src="livefeathers.js"></script>
   <script type="module">
+    import { checklistHistory, includePendingActivity } from './fleet-records.js';
+    import { publishActivity } from './fleet-activity.js';
     import { auth, db } from './firebase.js';
     import {
       getCanonicalVehicleName,
       getVehicleExportLabel
     } from './fleet-data.js';
-    import { ref, get } from 'https://www.gstatic.com/firebasejs/10.12.5/firebase-database.js';
+    import { ref, onValue } from 'https://www.gstatic.com/firebasejs/10.12.5/firebase-database.js';
     import { onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js';
 
     const YUKON_TIMEZONE = 'America/Whitehorse';
@@ -315,7 +317,7 @@
       },
       checklist: {
         label: 'Checklist Logs',
-        columns: ['Date', 'Vehicle', 'User', 'Repair Items']
+        columns: ['Date', 'Vehicle', 'User', 'Inspection result']
       },
       shop: {
         label: 'Shop Logs',
@@ -326,13 +328,23 @@
     let activeRecordType = Object.hasOwn(recordDefinitions, requestedRecordType)
       ? requestedRecordType
       : 'fleetmaster';
-    let allRecords = {
-      fleetmaster: [],
-      mbc: [],
-      maintenance: [],
-      checklist: [],
-      shop: []
+    const sources = {
+      fleetmaster: ['vehicleLogs', 'vehicles'],
+      mbc: ['bookings'],
+      maintenance: ['maintenanceLogs', 'vehicles'],
+      checklist: ['checklistLogs', 'vehicleLogs', 'vehicles'],
+      shop: ['vehicles']
     };
+    const sourceLabels = {
+      vehicleLogs: 'vehicle history', bookings: 'bookings', maintenanceLogs: 'maintenance reports',
+      checklistLogs: 'checklist reports', vehicles: 'vehicle data'
+    };
+    const snapshots = new Map();
+    const subscriptions = new Map();
+    const failed = new Set();
+    const attemptedPublication = new Set();
+    let currentRows = [];
+    let locateRequestedRow = Boolean(requestedVehicle || requestedRecordId);
 
     const logoutBtn = document.getElementById('logout-btn');
     const statusText = document.getElementById('statusText');
@@ -373,39 +385,26 @@
       return normalized;
     }
 
-    function formatYukonDate(date) {
-      if (!date || Number.isNaN(date.getTime())) return '';
-      return date.toLocaleString('en-CA', {
-        timeZone: YUKON_TIMEZONE,
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: 'numeric',
-        minute: '2-digit'
-      });
-    }
+    const dayFormat = new Intl.DateTimeFormat('en-CA', {
+      timeZone: YUKON_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit'
+    });
+    const timestampFormat = new Intl.DateTimeFormat('en-CA', {
+      timeZone: YUKON_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: 'numeric', minute: '2-digit'
+    });
 
-    function getYukonMonthKey(date) {
-      if (!date || Number.isNaN(date.getTime())) return '';
-      const parts = new Intl.DateTimeFormat('en-CA', {
-        timeZone: YUKON_TIMEZONE,
-        year: 'numeric',
-        month: '2-digit'
-      }).formatToParts(date);
-      const map = Object.fromEntries(parts.map(part => [part.type, part.value]));
-      return `${map.year}-${map.month}`;
+    function formatYukonDate(date) {
+      return date && Number.isFinite(date.getTime()) ? timestampFormat.format(date) : '';
     }
 
     function getYukonDayKey(date) {
-      if (!date || Number.isNaN(date.getTime())) return '';
-      const parts = new Intl.DateTimeFormat('en-CA', {
-        timeZone: YUKON_TIMEZONE,
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit'
-      }).formatToParts(date);
-      const map = Object.fromEntries(parts.map(part => [part.type, part.value]));
-      return `${map.year}-${map.month}-${map.day}`;
+      if (!date || !Number.isFinite(date.getTime())) return '';
+      const parts = Object.fromEntries(dayFormat.formatToParts(date).map(part => [part.type, part.value]));
+      return `${parts.year}-${parts.month}-${parts.day}`;
+    }
+
+    function getYukonMonthKey(date) {
+      return getYukonDayKey(date).slice(0, 7);
     }
 
     function dateFromEntry(value) {
@@ -454,7 +453,7 @@
     function getFilteredRecords() {
       const search = searchFilter.value.trim().toLowerCase();
       const vehicle = vehicleFilter.value;
-      return allRecords[activeRecordType].filter(record => {
+      return currentRows.filter(record => {
         if (!vehicleMatchesFilter(record.vehicle, vehicle)) return false;
         if (!dayMatches(record)) return false;
         if (!monthMatches(record)) return false;
@@ -465,7 +464,7 @@
 
     function renderVehicleFilter() {
       const selected = vehicleFilter.value;
-      const vehicles = [...new Set(allRecords[activeRecordType].map(record => record.vehicle))]
+      const vehicles = [...new Set(currentRows.map(record => record.vehicle))]
         .filter(vehicle => !isHiddenVehicleFilterOption(vehicle))
         .sort((a, b) => getVehicleLabel(a).localeCompare(getVehicleLabel(b)));
 
@@ -491,6 +490,10 @@
         const selectedLabel = getVehicleLabel(selected);
         const replacement = visibleValues.find(vehicle => getVehicleLabel(vehicle) === selectedLabel);
         if (replacement) vehicleFilter.value = replacement;
+        else if (selected) {
+          vehicleFilter.add(new Option(selectedLabel, selected));
+          vehicleFilter.value = selected;
+        }
       }
     }
 
@@ -548,7 +551,7 @@
             escapeHtml(record.dateLabel),
             `<span class="vehicle-cell">${escapeHtml(getVehicleLabel(record.vehicle))}</span>`,
             escapeHtml(record.user),
-            `<div class="detail-text">${escapeHtml(record.repairItems)}</div>`
+            `<div class="detail-text">${escapeHtml(record.result)}</div>`
           ];
         }
         return [
@@ -590,7 +593,22 @@
 
     function renderRecords() {
       renderVehicleFilter();
+      const paths = sources[activeRecordType];
+      const errors = paths.filter(path => failed.has(path));
+      const loading = paths.some(path => !snapshots.has(path) && !failed.has(path));
       const records = getFilteredRecords();
+      const label = recordDefinitions[activeRecordType].label;
+      refreshBtn.textContent = errors.length ? 'Retry' : 'Refresh';
+      if (errors.length || loading) {
+        const message = errors.length
+          ? `${label} could not load ${errors.map(path => sourceLabels[path]).join(', ')}. Select Retry to reload.`
+          : `Loading ${label}...`;
+        statusText.textContent = message;
+        summaryGrid.replaceChildren();
+        if (records.length) renderTable(records);
+        else tableHost.textContent = message;
+        return;
+      }
       renderSummary(records);
       renderTable(records);
       statusText.textContent = `${records.length} visible records`;
@@ -603,7 +621,7 @@
         tab.classList.toggle('active', isActive);
         tab.setAttribute('aria-selected', String(isActive));
       });
-      renderRecords();
+      updateActiveRecords();
     }
 
     function buildFleetmasterRecords(logs) {
@@ -680,7 +698,7 @@
             id,
             vehicle,
             user: entry?.userEmail || '',
-            repairItems,
+            result: repairItems || (entry?.checklistItemCount > 0 ? 'No repairs reported' : 'Checklist completed'),
             date,
             dateLabel: formatYukonDate(date),
             monthKey: getYukonMonthKey(date),
@@ -716,34 +734,53 @@
       return (b.date?.getTime?.() || 0) - (a.date?.getTime?.() || 0);
     }
 
-    async function loadRecords() {
-      statusText.textContent = 'Loading records...';
-      refreshBtn.disabled = true;
-      try {
-        const [vehicleLogsSnap, bookingsSnap, maintenanceLogsSnap, checklistLogsSnap, vehiclesSnap] = await Promise.all([
-          get(ref(db, 'vehicleLogs')),
-          get(ref(db, 'bookings')),
-          get(ref(db, 'maintenanceLogs')),
-          get(ref(db, 'checklistLogs')),
-          get(ref(db, 'vehicles'))
-        ]);
-
-        allRecords = {
-          fleetmaster: buildFleetmasterRecords(vehicleLogsSnap.exists() ? vehicleLogsSnap.val() : {}),
-          mbc: buildMbcRecords(bookingsSnap.exists() ? bookingsSnap.val() : {}),
-          maintenance: buildMaintenanceRecords(maintenanceLogsSnap.exists() ? maintenanceLogsSnap.val() : {}),
-          checklist: buildChecklistRecords(checklistLogsSnap.exists() ? checklistLogsSnap.val() : {}),
-          shop: buildShopRecords(vehiclesSnap.exists() ? vehiclesSnap.val() : {})
-        };
-
-        renderRecords();
-      } catch (error) {
-        console.error('Failed to load records:', error);
-        statusText.textContent = 'Failed to load records';
-        tableHost.innerHTML = '<div class="empty-state">Records could not be loaded. Please refresh and try again.</div>';
-      } finally {
-        refreshBtn.disabled = false;
+    function updateActiveRecords() {
+      const vehicles = snapshots.get('vehicles') || {};
+      const logs = path => includePendingActivity(path, snapshots.get(path), vehicles);
+      switch (activeRecordType) {
+        case 'fleetmaster': currentRows = buildFleetmasterRecords(logs('vehicleLogs')); break;
+        case 'mbc': currentRows = buildMbcRecords(snapshots.get('bookings')); break;
+        case 'maintenance': currentRows = buildMaintenanceRecords(logs('maintenanceLogs')); break;
+        case 'checklist':
+          currentRows = buildChecklistRecords(checklistHistory(logs('checklistLogs'), logs('vehicleLogs')));
+          break;
+        case 'shop': currentRows = buildShopRecords(vehicles); break;
       }
+      renderRecords();
+      if (locateRequestedRow && sources[activeRecordType].every(path => snapshots.has(path))) {
+        locateRequestedRow = false;
+        applyRequestedRecordLocation();
+      }
+    }
+
+    function listen(path) {
+      subscriptions.get(path)?.();
+      failed.delete(path);
+      const unsubscribe = onValue(ref(db, path), snap => {
+        snapshots.set(path, snap.val() || {});
+        if (sources[activeRecordType].includes(path)) updateActiveRecords();
+        if (path === 'vehicles') {
+          for (const [vehicle, state] of Object.entries(snapshots.get(path))) {
+            for (const [id, entry] of Object.entries(state?.pendingActivity || {})) {
+              if (attemptedPublication.has(id)) continue;
+              attemptedPublication.add(id);
+              void publishActivity(db, vehicle, id, entry);
+            }
+          }
+        }
+      }, error => {
+        console.warn('Could not read fleet records.', path, error);
+        failed.add(path);
+        snapshots.delete(path);
+        if (sources[activeRecordType].includes(path)) updateActiveRecords();
+      });
+      subscriptions.set(path, unsubscribe);
+    }
+
+    function refreshActiveRecords() {
+      attemptedPublication.clear();
+      sources[activeRecordType].forEach(listen);
+      renderRecords();
     }
 
     function setDefaultMonth() {
@@ -791,24 +828,31 @@
     }
 
     tabs.forEach(tab => {
-      tab.addEventListener('click', () => setActiveRecordType(tab.dataset.recordType));
+      tab.addEventListener('click', () => {
+        locateRequestedRow = false;
+        setActiveRecordType(tab.dataset.recordType);
+      });
     });
     monthFilter.addEventListener('change', handleMonthFilterChange);
     dayFilter.addEventListener('change', handleDayFilterChange);
     searchFilter.addEventListener('input', renderRecords);
     vehicleFilter.addEventListener('change', renderRecords);
-    refreshBtn.addEventListener('click', loadRecords);
+    refreshBtn.addEventListener('click', refreshActiveRecords);
     logoutBtn.addEventListener('click', () => signOut(auth));
 
-    onAuthStateChanged(auth, async user => {
+    onAuthStateChanged(auth, user => {
+      subscriptions.forEach(unsubscribe => unsubscribe());
+      subscriptions.clear();
+      snapshots.clear();
+      failed.clear();
+      attemptedPublication.clear();
       if (!user) {
         window.location.href = 'index.html';
         return;
       }
       setDefaultMonth();
       setActiveRecordType(activeRecordType);
-      await loadRecords();
-      applyRequestedRecordLocation();
+      Object.keys(sourceLabels).forEach(listen);
     });
   </script>
 </body>

@@ -94,13 +94,13 @@ function transactionError(denial, fallbackMessage) {
   );
 }
 
-export async function claimKey(db, vehicle, userEmail, source = 'pinkNfc') {
+export async function claimKey(db, vehicle, userEmail, source = 'pinkNfc', transact = runTransaction) {
   await assertNoOtherActiveBooking(db, vehicle, userEmail);
 
   let denial = null;
   let outcome = 'claimed';
   const operationTime = Date.now();
-  const result = await runTransaction(ref(db, `vehicles/${vehicle}`), current => {
+  const result = await transact(ref(db, `vehicles/${vehicle}`), current => {
     denial = null;
     outcome = 'claimed';
     // A transaction can run once with a locally cached null before Firebase
@@ -174,13 +174,13 @@ export async function claimKey(db, vehicle, userEmail, source = 'pinkNfc') {
   return { outcome, state: result.snapshot.val() || {} };
 }
 
-export async function completeChecklist(db, vehicle, userEmail) {
+export async function completeChecklist(db, vehicle, userEmail, transact = runTransaction) {
   await assertNoOtherActiveBooking(db, vehicle, userEmail);
 
   let denial = null;
   let outcome = 'completed';
   const operationTime = Date.now();
-  const result = await runTransaction(ref(db, `vehicles/${vehicle}`), current => {
+  const result = await transact(ref(db, `vehicles/${vehicle}`), current => {
     denial = null;
     outcome = 'completed';
     if (current === null) {
@@ -230,13 +230,13 @@ export async function completeChecklist(db, vehicle, userEmail) {
   return { outcome, state: result.snapshot.val() || {} };
 }
 
-export async function signOutVehicle(db, vehicle, userEmail) {
+export async function signOutVehicle(db, vehicle, userEmail, transact = runTransaction) {
   await assertNoOtherActiveBooking(db, vehicle, userEmail);
 
   let denial = null;
   let outcome = 'signedOut';
   const operationTime = Date.now();
-  const result = await runTransaction(ref(db, `vehicles/${vehicle}`), current => {
+  const result = await transact(ref(db, `vehicles/${vehicle}`), current => {
     denial = null;
     outcome = 'signedOut';
     if (current === null) {
@@ -290,11 +290,11 @@ export async function signOutVehicle(db, vehicle, userEmail) {
   return { outcome, state: result.snapshot.val() || {} };
 }
 
-export async function returnVehicle(db, vehicle, userEmail, hasMaintenanceComment = false) {
+export async function returnVehicle(db, vehicle, userEmail, hasMaintenanceComment = false, transact = runTransaction) {
   let denial = null;
   let outcome = 'returned';
   const operationTime = Date.now();
-  const result = await runTransaction(ref(db, `vehicles/${vehicle}`), current => {
+  const result = await transact(ref(db, `vehicles/${vehicle}`), current => {
     denial = null;
     outcome = 'returned';
     if (current === null) {
@@ -336,11 +336,11 @@ export async function returnVehicle(db, vehicle, userEmail, hasMaintenanceCommen
   return { outcome, state: result.snapshot.val() || {} };
 }
 
-export async function returnKey(db, vehicle, userEmail, { allowUnused = false, expectedHandoff } = {}) {
+export async function returnKey(db, vehicle, userEmail, { allowUnused = false, expectedHandoff } = {}, transact = runTransaction) {
   let denial = null;
   let outcome = 'returned';
   const operationTime = Date.now();
-  const result = await runTransaction(ref(db, `vehicles/${vehicle}`), current => {
+  const result = await transact(ref(db, `vehicles/${vehicle}`), current => {
     denial = null;
     outcome = 'returned';
     if (current === null) {

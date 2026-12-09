@@ -334,11 +334,10 @@
     returnKey as commitKeyReturn,
     returnVehicle as commitVehicleReturn,
     signOutVehicle as commitVehicleSignOut
-  } from './fleet-workflow.js';
-  import { FLEET_ALERT_TYPE } from './fleet-alerts.js';
+  } from './fleet-activity.js';
   import { TEST_NFC_VEHICLE, getDatabaseVehicleName } from './fleet-data.js';
   import { onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js';
-  import { ref, get, push, set, update } from 'https://www.gstatic.com/firebasejs/10.12.5/firebase-database.js';
+  import { ref, get, push, set } from 'https://www.gstatic.com/firebasejs/10.12.5/firebase-database.js';
 
   const urlParams = new URLSearchParams(window.location.search);
   const vehicleParam = urlParams.get('vehicle');
@@ -545,24 +544,6 @@
     updateChecklistProgress();
   }
 
-  function getChecklistRepairNotes() {
-    return checklistItems.flatMap((itemConfig, index) => {
-      const itemState = checklistSelections[index];
-      if (itemState.status !== 'needsRepair') {
-        return [];
-      }
-
-      if (itemConfig.type === 'presence') {
-        if (!itemState.missingItems.length) {
-          return [];
-        }
-        return [`${itemConfig.question}: missing ${itemState.missingItems.join(', ')}`];
-      }
-
-      return [itemConfig.question];
-    });
-  }
-
   function getChecklistLogPayload() {
     return checklistItems.map((itemConfig, index) => {
       const itemState = checklistSelections[index];
@@ -628,56 +609,6 @@
       action,
       timestamp: Date.now(),
       ...details
-    });
-  }
-
-  async function logMaintenanceComment(vehicleName, comment) {
-    const entryRef = push(ref(db, `maintenanceLogs/${vehicleName}`));
-    const alertRef = push(ref(db, 'fleetAlerts'));
-    const timestamp = Date.now();
-    const entry = {
-      userEmail: currentUser?.email || null,
-      comment,
-      timestamp
-    };
-
-    await update(ref(db), {
-      [`maintenanceLogs/${vehicleName}/${entryRef.key}`]: entry,
-      [`fleetAlerts/${alertRef.key}`]: {
-        type: FLEET_ALERT_TYPE.MAINTENANCE,
-        logId: entryRef.key,
-        vehicle: vehicleName,
-        userEmail: entry.userEmail,
-        timestamp,
-        summary: comment
-      }
-    });
-  }
-
-  async function logChecklistRepairItems(vehicleName, repairItems) {
-    if (!repairItems.length) {
-      return;
-    }
-
-    const entryRef = push(ref(db, `checklistLogs/${vehicleName}`));
-    const alertRef = push(ref(db, 'fleetAlerts'));
-    const timestamp = Date.now();
-    const entry = {
-      userEmail: currentUser?.email || null,
-      repairItems,
-      timestamp
-    };
-
-    await update(ref(db), {
-      [`checklistLogs/${vehicleName}/${entryRef.key}`]: entry,
-      [`fleetAlerts/${alertRef.key}`]: {
-        type: FLEET_ALERT_TYPE.CHECKLIST,
-        logId: entryRef.key,
-        vehicle: vehicleName,
-        userEmail: entry.userEmail,
-        timestamp,
-        summary: repairItems.join(', ')
-      }
     });
   }
 
@@ -778,11 +709,6 @@
       try {
         const result = await commitKeyPickup(db, vehicleName, currentUser.email, 'testNfc');
         data = result.state;
-        await logVehicleAction(vehicleName, 'testKeyAutoPickedUp', {
-          keyStatus: data.keyStatus,
-          keyHeldBy: data.keyHeldBy || null,
-          workflowStage: data.workflowStage
-        });
       } catch (error) {
         checklistContainer.style.display = 'none';
         returnNotesContainer.style.display = 'none';
@@ -890,15 +816,7 @@
     actionBtn.disabled = true;
     checklistGrid.inert = true;
     try {
-      const result = await commitChecklist(db, vehicleName, currentUser.email);
-      const checklistRepairItems = getChecklistRepairNotes();
-      await logChecklistRepairItems(vehicleName, checklistRepairItems);
-      await logVehicleAction(vehicleName, 'checklistCompleted', {
-        keyHeldBy: result.state.keyHeldBy || null,
-        workflowStage: result.state.workflowStage,
-        checklistItemCount: checklistItems.length,
-        checklistResponses: getChecklistLogPayload()
-      });
+      await commitChecklist(db, vehicleName, currentUser.email, getChecklistLogPayload());
 
       checklistContainer.style.display = 'none';
       returnNotesContainer.style.display = 'none';
@@ -923,12 +841,7 @@
     actionBtn.dataset.mode = 'signing-out';
     actionBtn.disabled = true;
     try {
-      const result = await commitVehicleSignOut(db, vehicleName, currentUser.email);
-      await logVehicleAction(vehicleName, 'signedOut', {
-        keyHeldBy: result.state.keyHeldBy || null,
-        workflowStage: result.state.workflowStage,
-        source: 'greenNfc'
-      });
+      await commitVehicleSignOut(db, vehicleName, currentUser.email);
 
       messageEl.textContent = 'Status: Signed Out by Staff.';
       actionBtn.dataset.mode = 'signed-out';
@@ -947,21 +860,8 @@
     const maintenanceComment = returnCommentsInput.value.trim();
     actionBtn.disabled = true;
     try {
-      const result = await commitVehicleReturn(
-        db,
-        vehicleName,
-        currentUser.email,
-        Boolean(maintenanceComment)
-      );
+      await commitVehicleReturn(db, vehicleName, currentUser.email, maintenanceComment);
       touchRecentAuthSession();
-
-      if (maintenanceComment) {
-        await logMaintenanceComment(vehicleName, maintenanceComment);
-      }
-      await logVehicleAction(vehicleName, 'signedIn', {
-        workflowStage: result.state.workflowStage,
-        keyHeldBy: result.state.keyHeldBy || null
-      });
 
       returnCommentsInput.value = '';
       returnNotesContainer.style.display = 'none';
@@ -986,14 +886,8 @@
 
     actionBtn.disabled = true;
     try {
-      const result = await commitKeyReturn(db, vehicleName, currentUser.email);
+      await commitKeyReturn(db, vehicleName, currentUser.email, { source: 'manualVehicleAccess' });
       touchRecentAuthSession();
-      await logVehicleAction(vehicleName, 'keyReturned', {
-        keyStatus: result.state.keyStatus,
-        keyHeldBy: result.state.keyHeldBy || null,
-        workflowStage: result.state.workflowStage,
-        source: 'manualVehicleAccess'
-      });
       messageEl.textContent = 'Vehicle trip complete. The key is recorded at the front desk.';
       actionBtn.style.display = 'none';
       closeBrowserNote.classList.remove('visible');

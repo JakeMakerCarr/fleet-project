@@ -480,6 +480,7 @@
       getDatabaseVehicleName,
       getVehicleExportLabel
     } from './fleet-data.js';
+    import { checklistHistory, includePendingActivity } from './fleet-records.js';
     import { escapeHtml } from './html-utils.js';
     import { ref, get, remove, update } from 'https://www.gstatic.com/firebasejs/10.12.5/firebase-database.js';
     import { onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js';
@@ -696,17 +697,30 @@
       return `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
     }
 
+    async function readActivityLogs(path) {
+      const vehicles = (await get(ref(db, 'vehicles'))).val() || {};
+      const paths = [path];
+      if (path === 'checklistLogs') paths.push('vehicleLogs');
+      const [published, history] = await Promise.all(paths.map(async key =>
+        (await get(ref(db, key))).val() || {}
+      ));
+      const logs = includePendingActivity(path, published, vehicles);
+      return path === 'checklistLogs'
+        ? checklistHistory(logs, includePendingActivity('vehicleLogs', history, vehicles))
+        : logs;
+    }
+
     async function exportFleetmasterLogs() {
       try {
-        const snap = await get(ref(db, 'vehicleLogs'));
-        if (!snap.exists()) {
+        const logs = await readActivityLogs('vehicleLogs');
+        if (!Object.keys(logs).length) {
           alert('No logs to export.');
           return;
         }
 
         const rows = [["Vehicle", "User Email", "Action", "Timestamp (Yukon Time)", "Details"]];
 
-        Object.entries(snap.val()).forEach(([vehicle, entries]) => {
+        Object.entries(logs).forEach(([vehicle, entries]) => {
           Object.values(entries || {}).forEach(entry => {
             const time = new Date(entry.timestamp).toLocaleString('en-CA', {
               timeZone: YUKON_TIMEZONE
@@ -816,8 +830,7 @@
       const monthKey = `${monthParts.year}-${String(monthParts.month).padStart(2, '0')}`;
       const dayCount = getDaysInMonth(monthParts.year, monthParts.month);
 
-      const snap = await get(ref(db, 'maintenanceLogs'));
-      const logs = normalizeLogRecords(snap.exists() ? snap.val() : {});
+      const logs = normalizeLogRecords(await readActivityLogs('maintenanceLogs'));
 
       const logVehicles = Object.keys(logs || {});
       const vehicles = [
@@ -976,8 +989,7 @@
       const monthKey = `${monthParts.year}-${String(monthParts.month).padStart(2, '0')}`;
       const dayCount = getDaysInMonth(monthParts.year, monthParts.month);
 
-      const snap = await get(ref(db, 'checklistLogs'));
-      const logs = normalizeLogRecords(snap.exists() ? snap.val() : {});
+      const logs = normalizeLogRecords(await readActivityLogs('checklistLogs'));
 
       const logVehicles = Object.keys(logs || {});
       const vehicles = [
@@ -998,7 +1010,6 @@
           const repairItems = Array.isArray(entry.repairItems)
             ? entry.repairItems.map(item => String(item).trim()).filter(Boolean)
             : [];
-          if (!repairItems.length) return;
 
           const dayIso = getYukonDayIso(new Date(entry.timestamp));
           if (!grid.has(dayIso)) return;
@@ -1007,11 +1018,9 @@
           if (!cellEntries) return;
 
           const author = String(entry.userEmail || '').trim();
-          const repairsLabel = repairItems.join(' | ');
+          const repairsLabel = repairItems.join(' | ') || (entry.checklistItemCount > 0 ? 'No repairs reported' : 'Checklist completed');
           const label = author ? `${author}: ${repairsLabel}` : repairsLabel;
-          if (label && !cellEntries.includes(label)) {
-            cellEntries.push(label);
-          }
+          cellEntries.push(label);
         });
       });
 

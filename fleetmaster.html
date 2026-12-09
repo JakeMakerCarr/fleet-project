@@ -388,14 +388,19 @@
       };
     }
 
-    async function logVehicleAction(vehicleName, action, details = {}) {
-      const entryRef = push(ref(db, `vehicleLogs/${vehicleName}`));
-      await set(entryRef, {
-        userEmail: auth.currentUser?.email || null,
-        action,
-        timestamp: Date.now(),
-        ...details
-      });
+    async function saveFleetChange(vehicle, aliases, action, changes) {
+      const id = push(ref(db, `vehicleLogs/${vehicle}`)).key;
+      const writes = {
+        [`vehicleLogs/${vehicle}/${id}`]: {
+          ...changes, action, userEmail: auth.currentUser?.email || null, timestamp: Date.now()
+        }
+      };
+      for (const name of aliases) {
+        for (const [field, value] of Object.entries(changes)) {
+          writes[`vehicles/${name}/${field}`] = value;
+        }
+      }
+      await update(ref(db), writes);
     }
 
     function getUnreadFleetAlerts() {
@@ -599,12 +604,7 @@
               nextState.status = 'available';
               nextState.CurrentlySignedOutBy = null;
             }
-            await Promise.all(
-              relatedVehicleNames.map(vehicleName =>
-                update(ref(db, 'vehicles/' + vehicleName), nextState)
-              )
-            );
-            await logVehicleAction(sourceName, 'fleetmasterKeyStatusOverride', nextState);
+            await saveFleetChange(sourceName, relatedVehicleNames, 'fleetmasterKeyStatusOverride', nextState);
           };
 
           const vehicleBtn = document.createElement('button');
@@ -628,12 +628,7 @@
             } else {
               nextState.CurrentlySignedOutBy = null;
             }
-            await Promise.all(
-              relatedVehicleNames.map(vehicleName =>
-                update(ref(db, 'vehicles/' + vehicleName), nextState)
-              )
-            );
-            await logVehicleAction(sourceName, 'fleetmasterVehicleStatusOverride', nextState);
+            await saveFleetChange(sourceName, relatedVehicleNames, 'fleetmasterVehicleStatusOverride', nextState);
           };
 
           const alarmBtn = document.createElement('button');
@@ -645,12 +640,7 @@
             if (!nextAlarm) {
               updates.maintenanceAlert = false;
             }
-            await Promise.all(
-              relatedVehicleNames.map(vehicleName =>
-                update(ref(db, 'vehicles/' + vehicleName), updates)
-              )
-            );
-            await logVehicleAction(sourceName, 'fleetmasterAlarmOverride', updates);
+            await saveFleetChange(sourceName, relatedVehicleNames, 'fleetmasterAlarmOverride', updates);
           };
 
           const triggerBtn = document.createElement('button');
@@ -667,12 +657,7 @@
               CurrentlySignedOutBy: null,
               workflowStage: WORKFLOW_STAGE.KEY_PICKED_UP
             };
-            await Promise.all(
-              relatedVehicleNames.map(vehicleName =>
-                update(ref(db, 'vehicles/' + vehicleName), nextState)
-              )
-            );
-            await logVehicleAction(sourceName, 'fleetmasterDemoTrigger', nextState);
+            await saveFleetChange(sourceName, relatedVehicleNames, 'fleetmasterDemoTrigger', nextState);
           };
 
           const createCell = (content) => {
@@ -713,15 +698,7 @@
                 noteEditedBy: auth.currentUser?.email || null,
                 noteEditedAt: Date.now()
               };
-              await Promise.all(
-                relatedVehicleNames.map(vehicleName =>
-                  update(ref(db, 'vehicles/' + vehicleName), noteUpdates)
-                )
-              );
-              await logVehicleAction(sourceName, 'fleetmasterNoteEdited', {
-                note: val,
-                noteEditedBy: auth.currentUser?.email || null
-              });
+              await saveFleetChange(sourceName, relatedVehicleNames, 'fleetmasterNoteEdited', noteUpdates);
               statusEl.textContent = 'Saved';
               setTimeout(() => {
                 if (statusEl.textContent === 'Saved') {
