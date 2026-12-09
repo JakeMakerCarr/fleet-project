@@ -336,7 +336,7 @@ export async function returnVehicle(db, vehicle, userEmail, hasMaintenanceCommen
   return { outcome, state: result.snapshot.val() || {} };
 }
 
-export async function returnKey(db, vehicle, userEmail, { allowUnused = false } = {}) {
+export async function returnKey(db, vehicle, userEmail, { allowUnused = false, expectedHandoff } = {}) {
   let denial = null;
   let outcome = 'returned';
   const operationTime = Date.now();
@@ -358,6 +358,14 @@ export async function returnKey(db, vehicle, userEmail, { allowUnused = false } 
     }
     if ((current.status || 'available') === 'signedOut') {
       denial = { code: 'RETURN_VEHICLE_FIRST', message: 'Return the vehicle with the green card or manual vehicle-access button before returning the key.' };
+      return;
+    }
+    if (expectedHandoff && (
+      current.workflowStage !== expectedHandoff.workflowStage
+      || current.lastKeyChange !== expectedHandoff.lastKeyChange
+      || current.keyPickedUpAt !== expectedHandoff.keyPickedUpAt
+    )) {
+      denial = { code: 'STATE_CHANGED', message: 'The key handoff has changed. Scan the pink card again to see its current status.' };
       return;
     }
     if (current.workflowStage === WORKFLOW_STAGE.KEY_PICKED_UP && !allowUnused) {

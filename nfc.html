@@ -362,6 +362,8 @@
 
   let currentUser = null;
   let currentVehicle = vehicle;
+  let statusRequest = 0;
+  let checklistPickupAt;
   const vehiclePickerLabels = {
     '01-20 2021 Red Traverse CM335': 'Red Traverse CM335',
     '02-20 2021 Black Traverse CM366': 'Black Traverse CM366',
@@ -410,13 +412,13 @@
     }
   ];
   let checklistSelections = [];
+  const supplyInstructions = 'Check each supply that is present, or select None present. Missing supplies will be reported.';
 
   function createChecklistState() {
     return checklistItems.map(item => {
       if (item.type === 'presence') {
         return {
           status: null,
-          touched: false,
           selectedOptions: new Array(item.options.length).fill(false),
           missingItems: []
         };
@@ -426,6 +428,16 @@
         status: null
       };
     });
+  }
+
+  function addSupplyCheckbox(container, labelText) {
+    const label = document.createElement('label');
+    label.className = 'checklist-supply-option';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    label.append(input, labelText);
+    container.appendChild(label);
+    return input;
   }
 
   function renderChecklist() {
@@ -447,7 +459,7 @@
 
         const help = document.createElement('div');
         help.className = 'checklist-item-help checklist-supplies-status';
-        help.textContent = 'Check each item that is present. Any unchecked item will be logged as needing repair.';
+        help.textContent = supplyInstructions;
 
         copy.appendChild(text);
         copy.appendChild(help);
@@ -455,20 +467,15 @@
         const options = document.createElement('div');
         options.className = 'checklist-supplies-options';
 
-        itemConfig.options.forEach((optionLabel, optionIndex) => {
-          const optionRow = document.createElement('label');
-          optionRow.className = 'checklist-supply-option';
-
-          const checkbox = document.createElement('input');
-          checkbox.type = 'checkbox';
-          checkbox.addEventListener('change', () => updatePresenceSelection(index, optionIndex, checkbox.checked));
-
-          const optionText = document.createElement('span');
-          optionText.textContent = optionLabel;
-
-          optionRow.appendChild(checkbox);
-          optionRow.appendChild(optionText);
-          options.appendChild(optionRow);
+        const supplies = itemConfig.options.map(label => addSupplyCheckbox(options, label));
+        const nonePresent = addSupplyCheckbox(options, 'None present');
+        options.addEventListener('change', event => {
+          if (event.target !== nonePresent) {
+            nonePresent.checked = false;
+          } else if (nonePresent.checked) {
+            supplies.forEach(input => { input.checked = false; });
+          }
+          updatePresenceSelection(index, supplies.map(input => input.checked), nonePresent.checked, help);
         });
 
         item.appendChild(copy);
@@ -501,7 +508,6 @@
 
       checklistGrid.appendChild(item);
     });
-    updateChecklistProgress();
   }
 
   function setChecklistSelection(index, value) {
@@ -518,48 +524,31 @@
     updateChecklistProgress();
   }
 
-  function updatePresenceSelection(itemIndex, optionIndex, isChecked) {
+  function updatePresenceSelection(itemIndex, selectedOptions, nonePresent, help) {
     const itemState = checklistSelections[itemIndex];
     const itemConfig = checklistItems[itemIndex];
-    itemState.touched = true;
-    itemState.selectedOptions[optionIndex] = isChecked;
-    itemState.missingItems = itemConfig.options.filter((_, idx) => !itemState.selectedOptions[idx]);
-    itemState.status = itemState.missingItems.length === 0 ? 'functional' : 'needsRepair';
-
-    const item = checklistGrid.children[itemIndex];
-    if (item) {
-      const statusEl = item.querySelector('.checklist-supplies-status');
-      if (statusEl) {
-        statusEl.classList.remove('functional', 'needs-repair');
-        if (itemState.status === 'functional') {
-          statusEl.textContent = 'Functional: all required items are present.';
-          statusEl.classList.add('functional');
-        } else {
-          const missingLabel = itemState.missingItems.join(', ');
-          statusEl.textContent = `Needs Repair: missing ${missingLabel}.`;
-          statusEl.classList.add('needs-repair');
-        }
-      }
+    itemState.selectedOptions = selectedOptions;
+    itemState.missingItems = itemConfig.options.filter((_, idx) => !selectedOptions[idx]);
+    help.classList.remove('functional', 'needs-repair');
+    if (!nonePresent && !selectedOptions.includes(true)) {
+      itemState.status = null;
+      help.textContent = supplyInstructions;
+    } else if (itemState.missingItems.length) {
+      itemState.status = 'needsRepair';
+      help.textContent = `Needs Repair: missing ${itemState.missingItems.join(', ')}.`;
+      help.classList.add('needs-repair');
+    } else {
+      itemState.status = 'functional';
+      help.textContent = 'Functional: all required items are present.';
+      help.classList.add('functional');
     }
-
     updateChecklistProgress();
-  }
-
-  function getChecklistStatus(itemState) {
-    if (!itemState) {
-      return null;
-    }
-    if (Object.prototype.hasOwnProperty.call(itemState, 'touched') && !itemState.touched) {
-      return null;
-    }
-    return itemState.status;
   }
 
   function getChecklistRepairNotes() {
     return checklistItems.flatMap((itemConfig, index) => {
       const itemState = checklistSelections[index];
-      const status = getChecklistStatus(itemState);
-      if (status !== 'needsRepair') {
+      if (itemState.status !== 'needsRepair') {
         return [];
       }
 
@@ -577,10 +566,9 @@
   function getChecklistLogPayload() {
     return checklistItems.map((itemConfig, index) => {
       const itemState = checklistSelections[index];
-      const status = getChecklistStatus(itemState);
       const payload = {
         question: itemConfig.question,
-        status
+        status: itemState.status
       };
 
       if (itemConfig.type === 'presence') {
@@ -594,26 +582,11 @@
 
   function updateChecklistProgress() {
     const total = checklistItems.length;
-    const completed = checklistSelections.filter(itemState => Boolean(getChecklistStatus(itemState))).length;
+    const completed = checklistSelections.filter(itemState => itemState.status).length;
     checklistStatus.textContent = `${completed} / ${total} completed`;
     if (actionBtn.dataset.mode === 'complete-checklist') {
       actionBtn.disabled = completed !== total;
     }
-  }
-
-  function resetChecklist() {
-    checklistSelections = createChecklistState();
-    checklistGrid.querySelectorAll('.checklist-choice').forEach(button => {
-      button.classList.remove('selected');
-    });
-    checklistGrid.querySelectorAll('.checklist-supply-option input').forEach(input => {
-      input.checked = false;
-    });
-    checklistGrid.querySelectorAll('.checklist-supplies-status').forEach(statusEl => {
-      statusEl.textContent = 'Check each item that is present. Any unchecked item will be logged as needing repair.';
-      statusEl.classList.remove('functional', 'needs-repair');
-    });
-    updateChecklistProgress();
   }
 
   function getVehicleDisplayLabel(name) {
@@ -709,6 +682,7 @@
   }
 
   function showLoginPrompt() {
+    statusRequest++;
     currentUser = null;
     mainContent.style.display = 'none';
     const loginParams = new URLSearchParams({
@@ -741,25 +715,63 @@
     authStatus.style.display = 'none';
     mainContent.style.display = 'block';
     closeBrowserNote.classList.remove('visible');
-    renderChecklist();
+    actionBtn.dataset.mode = 'loading';
     renderVehicleLabel();
 
     await checkVehicleStatusAndRender(currentVehicle);
   });
 
-  async function checkVehicleStatusAndRender(vehicleName) {
+  function refreshGreenChecklist() {
+    if (document.hidden || !currentUser || accessSource !== 'greenNfc') return;
+    if (['waiting', 'complete-checklist', 'checklist-saved', 'signout-ready'].includes(actionBtn.dataset.mode)) {
+      void checkVehicleStatusAndRender(currentVehicle, { resumed: true });
+    }
+  }
+
+  document.addEventListener('visibilitychange', refreshGreenChecklist);
+  window.addEventListener('focus', refreshGreenChecklist);
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) refreshGreenChecklist();
+  });
+
+  function showSignOutAction(vehicleName) {
+    actionBtn.textContent = 'Sign Out Vehicle';
+    actionBtn.dataset.mode = 'signout-ready';
+    actionBtn.disabled = false;
+    actionBtn.style.display = '';
+    actionBtn.onclick = () => signOutVehicle(vehicleName);
+  }
+
+  async function checkVehicleStatusAndRender(vehicleName, { resumed = false } = {}) {
+    const request = ++statusRequest;
     const vehicleRef = ref(db, 'vehicles/' + vehicleName);
-    const snap = await get(vehicleRef);
+    let snap;
+    try {
+      snap = await get(vehicleRef);
+    } catch (error) {
+      if (request === statusRequest) {
+        messageEl.textContent = error.message || 'Could not load the vehicle status. Please try again.';
+        if (!resumed) {
+          actionBtn.dataset.mode = 'waiting';
+          actionBtn.style.display = 'none';
+        }
+      }
+      return;
+    }
+    if (request !== statusRequest) return;
 
     if (!snap.exists()) {
       messageEl.textContent = 'Vehicle not found in database.';
+      checklistContainer.style.display = 'none';
+      checklistCompletePanel.hidden = true;
+      actionBtn.dataset.mode = 'waiting';
       actionBtn.style.display = 'none';
       return;
     }
 
     let data = snap.val();
     if (
-      vehicleName === TEST_NFC_VEHICLE
+      !resumed && vehicleName === TEST_NFC_VEHICLE
       && data.status === 'available'
       && (data.keyStatus || 'atFrontDesk') === 'atFrontDesk'
     ) {
@@ -778,6 +790,7 @@
         messageEl.textContent = error.message || 'The test card could not prepare the checklist.';
         return;
       }
+      if (request !== statusRequest) return;
     }
     const signedOutBy = data.CurrentlySignedOutBy || null;
     const loggedInUser = String(currentUser.email || '').toLowerCase();
@@ -792,6 +805,7 @@
         checklistContainer.style.display = 'none';
         returnNotesContainer.style.display = 'none';
         actionBtn.style.display = 'none';
+        actionBtn.dataset.mode = 'waiting';
         messageEl.textContent = 'This vehicle is currently out for maintenance.';
         return;
       }
@@ -799,6 +813,7 @@
         checklistContainer.style.display = 'none';
         returnNotesContainer.style.display = 'none';
         actionBtn.style.display = 'none';
+        actionBtn.dataset.mode = 'waiting';
         messageEl.textContent = data.keyStatus === 'withStaff'
           ? 'This key is assigned to another staff member.'
           : 'Pick up the key at the front desk using the pink card or the manual booking-page button before opening the checklist.';
@@ -824,6 +839,11 @@
           checklistCompletePanel.hidden = false;
           return;
         }
+        if (resumed) {
+          messageEl.textContent = 'Your checklist is saved. You can sign out the vehicle.';
+          showSignOutAction(vehicleName);
+          return;
+        }
         messageEl.textContent = 'Green NFC card detected. Signing out the vehicle...';
         await signOutVehicle(vehicleName);
         return;
@@ -831,10 +851,14 @@
       checklistContainer.style.display = 'block';
       returnNotesContainer.style.display = 'none';
       returnCommentsInput.value = '';
-      resetChecklist();
+      const pickupAt = data.keyPickedUpAt ?? data.lastKeyChange ?? null;
+      if (actionBtn.dataset.mode !== 'complete-checklist' || checklistPickupAt !== pickupAt) {
+        renderChecklist();
+        checklistPickupAt = pickupAt;
+      }
       actionBtn.textContent = 'Complete Checklist';
       actionBtn.dataset.mode = 'complete-checklist';
-      actionBtn.disabled = true;
+      updateChecklistProgress();
       actionBtn.style.display = '';
       actionBtn.onclick = () => completeVehicleChecklist(vehicleName);
     } else if (data.status === 'signedOut' && signedOutBy === currentUser.email && userHoldsKey) {
@@ -849,7 +873,7 @@
       checklistContainer.style.display = 'none';
       returnNotesContainer.style.display = 'none';
       returnCommentsInput.value = '';
-      actionBtn.dataset.mode = 'hidden';
+      actionBtn.dataset.mode = 'waiting';
       actionBtn.disabled = true;
       actionBtn.style.display = 'none';
       messageEl.textContent = signedOutBy === currentUser.email && !userHoldsKey
@@ -861,7 +885,10 @@
   }
 
   async function completeVehicleChecklist(vehicleName) {
+    statusRequest++;
+    actionBtn.dataset.mode = 'saving-checklist';
     actionBtn.disabled = true;
+    checklistGrid.inert = true;
     try {
       const result = await commitChecklist(db, vehicleName, currentUser.email);
       const checklistRepairItems = getChecklistRepairNotes();
@@ -876,18 +903,24 @@
       checklistContainer.style.display = 'none';
       returnNotesContainer.style.display = 'none';
       actionBtn.style.display = 'none';
+      actionBtn.dataset.mode = 'checklist-saved';
       messageEl.textContent = '';
       checklistCompletePanel.hidden = false;
     } catch (error) {
       messageEl.textContent = error.message || 'The checklist could not be completed. Please try again.';
-      actionBtn.disabled = false;
+      actionBtn.dataset.mode = 'complete-checklist';
+      updateChecklistProgress();
       await logVehicleAction(vehicleName, 'checklistCompletionDenied', {
         reason: error.code || 'unknown'
       });
+    } finally {
+      checklistGrid.inert = false;
     }
   }
 
   async function signOutVehicle(vehicleName) {
+    statusRequest++;
+    actionBtn.dataset.mode = 'signing-out';
     actionBtn.disabled = true;
     try {
       const result = await commitVehicleSignOut(db, vehicleName, currentUser.email);
@@ -898,11 +931,12 @@
       });
 
       messageEl.textContent = 'Status: Signed Out by Staff.';
+      actionBtn.dataset.mode = 'signed-out';
       showSignoutSuccessDialog(vehicleName);
       actionBtn.style.display = 'none';
     } catch (error) {
       messageEl.textContent = error.message || 'The vehicle could not be signed out. Please try again.';
-      actionBtn.disabled = false;
+      showSignOutAction(vehicleName);
       await logVehicleAction(vehicleName, 'vehicleSignOutDenied', {
         reason: error.code || 'unknown'
       });

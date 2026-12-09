@@ -25,6 +25,7 @@
       gap: 0.75rem;
       margin-top: 1.5rem;
     }
+    #actions[hidden] { display: none; }
     button {
       border: 0;
       border-radius: 8px;
@@ -59,7 +60,6 @@
       WORKFLOW_STAGE,
       claimKey,
       getVehicleState,
-      isRecentPinkPickup,
       returnKey
     } from './fleet-workflow.js';
     import { getDatabaseVehicleName } from './fleet-data.js';
@@ -128,16 +128,27 @@
       window.location.href = `nfc.html?vehicle=${encodeURIComponent(vehicle)}&source=manualChecklist`;
     }
 
-    async function returnUnused(userEmail) {
+    function showPickupActions(userEmail, state) {
+      statusDiv.textContent = `The key for "${vehicle}" is assigned to you. Scan the green card at the vehicle or open the checklist below.`;
+      showAction('Open Vehicle Checklist', openVehicleAccess);
+      returnUnusedKey.hidden = false;
+      returnUnusedKey.onclick = () => returnUnused(userEmail, state);
+    }
+
+    async function returnUnused(userEmail, state) {
       primaryAction.disabled = true;
       returnUnusedKey.disabled = true;
       try {
-        const result = await returnKey(db, vehicle, userEmail, { allowUnused: true });
-        await logVehicleAction(vehicle, userEmail, 'keyReturnedUnused', {
-          keyStatus: result.state.keyStatus,
-          keyHeldBy: result.state.keyHeldBy || null,
-          workflowStage: result.state.workflowStage
-        });
+        const result = await returnKey(db, vehicle, userEmail, { allowUnused: true, expectedHandoff: state });
+        touchRecentAuthSession();
+        if (result.outcome === 'returned') {
+          await logVehicleAction(vehicle, userEmail, 'keyReturnedUnused', {
+            keyStatus: result.state.keyStatus,
+            keyHeldBy: result.state.keyHeldBy || null,
+            workflowStage: result.state.workflowStage,
+            source: 'pinkNfc'
+          });
+        }
         statusDiv.textContent = '✅ Key returned to the front desk.';
         actions.hidden = true;
       } catch (error) {
@@ -149,7 +160,7 @@
 
     async function handleKeyHandoff(userEmail) {
       try {
-        const data = await getVehicleState(db, vehicle);
+        let data = await getVehicleState(db, vehicle);
         const keyStatus = data.keyStatus || 'atFrontDesk';
 
         if (keyStatus === 'atFrontDesk') {
@@ -159,15 +170,15 @@
             actions.hidden = true;
             return;
           }
-          await logVehicleAction(vehicle, userEmail, 'keyPickedUp', {
-            keyStatus: result.state.keyStatus,
-            keyHeldBy: result.state.keyHeldBy || null,
-            workflowStage: result.state.workflowStage,
-            source: 'pinkNfc'
-          });
-          statusDiv.textContent = `✅ The key for "${vehicle}" is assigned to you. Take the key to the vehicle and scan the green card.`;
-          showAction('Open Checklist (Manual Fallback)', openVehicleAccess);
-          return;
+          data = result.state;
+          if (result.outcome === 'claimed') {
+            await logVehicleAction(vehicle, userEmail, 'keyPickedUp', {
+              keyStatus: data.keyStatus,
+              keyHeldBy: data.keyHeldBy || null,
+              workflowStage: data.workflowStage,
+              source: 'pinkNfc'
+            });
+          }
         }
 
         if (String(data.keyHeldBy || '').toLowerCase() !== userEmail.toLowerCase()) {
@@ -183,29 +194,18 @@
           return;
         }
 
-        if (
-          data.workflowStage === WORKFLOW_STAGE.VEHICLE_RETURNED
-          || data.workflowStage === WORKFLOW_STAGE.KEY_PICKED_UP
-        ) {
-          const returningUnusedKey = data.workflowStage === WORKFLOW_STAGE.KEY_PICKED_UP;
-          if (returningUnusedKey && isRecentPinkPickup(data, userEmail)) {
-            statusDiv.textContent = '✅ The key remains assigned to you. A repeated pink-card scan did not return it.';
-            showAction('Open Checklist (Manual Fallback)', openVehicleAccess);
-            return;
-          }
-          const result = await returnKey(db, vehicle, userEmail, {
-            allowUnused: returningUnusedKey
-          });
+        if (data.workflowStage === WORKFLOW_STAGE.VEHICLE_RETURNED) {
+          const result = await returnKey(db, vehicle, userEmail, { expectedHandoff: data });
           touchRecentAuthSession();
-          await logVehicleAction(vehicle, userEmail, returningUnusedKey ? 'keyReturnedUnused' : 'keyReturned', {
-            keyStatus: result.state.keyStatus,
-            keyHeldBy: result.state.keyHeldBy || null,
-            workflowStage: result.state.workflowStage,
-            source: 'pinkNfc'
-          });
-          statusDiv.textContent = returningUnusedKey
-            ? '✅ The key is now recorded at the front desk.'
-            : '✅ Vehicle trip complete. The key is now recorded at the front desk.';
+          if (result.outcome === 'returned') {
+            await logVehicleAction(vehicle, userEmail, 'keyReturned', {
+              keyStatus: result.state.keyStatus,
+              keyHeldBy: result.state.keyHeldBy || null,
+              workflowStage: result.state.workflowStage,
+              source: 'pinkNfc'
+            });
+          }
+          statusDiv.textContent = '✅ Vehicle trip complete. The key is now recorded at the front desk.';
           return;
         }
 
@@ -215,10 +215,7 @@
           return;
         }
 
-        statusDiv.textContent = 'The key is assigned to you. Choose the correct next step below.';
-        showAction('Open Vehicle Checklist', openVehicleAccess);
-        returnUnusedKey.hidden = false;
-        returnUnusedKey.onclick = () => returnUnused(userEmail);
+        showPickupActions(userEmail, data);
       } catch (error) {
         statusDiv.textContent = '❌ ' + (error.message || error);
       }

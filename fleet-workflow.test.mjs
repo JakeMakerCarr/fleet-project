@@ -118,6 +118,23 @@ const laterPinkScan = await workflow.claimKey({}, vehicle, userEmail, 'pinkNfc')
 assert.equal(laterPinkScan.outcome, 'claimed');
 assert.equal(records.get(vehiclePath).keyStatus, 'withStaff');
 
+const unusedReturn = { allowUnused: true, expectedHandoff: laterPinkScan.state };
+const returnedUnused = await workflow.returnKey({}, vehicle, userEmail, unusedReturn);
+assert.equal(returnedUnused.state.workflowStage, workflow.WORKFLOW_STAGE.KEY_RETURNED);
+
+const newPickup = await workflow.claimKey({}, vehicle, userEmail, 'manualBookingButton');
+const olderPickup = { ...newPickup.state, keyPickedUpAt: newPickup.state.keyPickedUpAt - 60000 };
+await assert.rejects(
+  workflow.returnKey({}, vehicle, userEmail, { allowUnused: true, expectedHandoff: olderPickup }),
+  error => error.code === 'STATE_CHANGED'
+);
+await workflow.completeChecklist({}, vehicle, userEmail);
+await assert.rejects(
+  workflow.returnKey({}, vehicle, userEmail, { allowUnused: true, expectedHandoff: newPickup.state }),
+  error => error.code === 'STATE_CHANGED'
+);
+assert.equal(records.get(vehiclePath).workflowStage, workflow.WORKFLOW_STAGE.CHECKLIST_COMPLETED);
+
 await assert.rejects(
   workflow.claimKey({}, 'Missing Vehicle', userEmail),
   error => error.code === 'VEHICLE_NOT_FOUND'
